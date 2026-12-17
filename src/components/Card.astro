@@ -12,12 +12,10 @@ interface Props {
 const { title, description, href, date, tags = [], meta, image } = Astro.props;
 ---
 
-<a class={`card${image ? ' card-horizontal' : ''}`} href={href}>
-  {image && (
-    <div class="card-image-wrapper">
-      <img class="card-image" src={image} alt="" loading="lazy" />
-    </div>
-  )}
+<a class="card card-horizontal" href={href}>
+  <div class="card-image-wrapper">
+    {image && <img class="card-image" src={image} alt="" loading="lazy" />}
+  </div>
   <div class="card-body">
     <h3>{title}</h3>
     {description && <p>{description}</p>}

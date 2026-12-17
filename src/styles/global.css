@@ -268,6 +268,7 @@ footer {
   border-radius: var(--radius);
   overflow: hidden;
   transition: transform 0.15s ease, border-color 0.15s ease;
+  min-height: 168px;
 }
 
 .card:hover {
@@ -336,12 +337,24 @@ footer {
 .card h3 {
   margin: 0 0 0.5rem;
   font-size: 1.15rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .card p {
   margin: 0 0 0.75rem;
   color: var(--muted);
   font-size: 0.95rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.card .meta {
+  margin-top: auto;
 }
 
 .meta {
