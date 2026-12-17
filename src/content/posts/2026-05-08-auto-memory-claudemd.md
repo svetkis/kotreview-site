@@ -1,14 +1,14 @@
 ---
-title: "Auto Memory ≠ ****CLAUDE.md"
+title: "Auto Memory ≠ CLAUDE.md"
 date: 2026-05-08
 description: "Auto Memory ≠ CLAUDE.md Сергей (@naguala) в комментах написал, что Claude Code сам раскидывает память по файлам и в CLAUDE.md не пишет. Вопрос настолько..."
 tags: ["agents", "ai", "claude"]
 source: https://t.me/kot_review/30
 ---
 
-![Auto Memory ≠ ****CLAUDE.md](/images/posts/2026-05-08-30-1.jpg)
+![Auto Memory ≠ CLAUDE.md](/images/posts/2026-05-08-30-1.jpg)
 
-**Auto Memory ≠ ****CLAUDE.md**
+**Auto Memory ≠ CLAUDE.md**
 
 Сергей (@naguala) в комментах написал, что Claude Code сам раскидывает память по файлам и в CLAUDE.md не пишет. Вопрос настолько интересный, что отвечу постом.
 
@@ -18,7 +18,7 @@ source: https://t.me/kot_review/30
 
 **Auto Memory плоская.** Она привязана к корню git-репозитория. Находишься ты в src/Ordering/Application/, src/Payment/Infrastructure/ или src/Catalog/Web/ — агент всё равно тянет одну и ту же память. Контекста папки он не понимает.
 
-**CLAUDE.md****, наоборот, иерархический.** Кладешь его в src/Ordering/Domain/ — получаешь контекст именно для доменной модели. Кладешь в src/Payment/Infrastructure/ — получаешь совсем другой контекст (EF Core-конфигурации, Outbox, resilience и т.д.).
+**CLAUDE.md, наоборот, иерархический. Кладешь его в src/Ordering/Domain/ — получаешь контекст именно для доменной модели. Кладешь в src/Payment/Infrastructure/ — получаешь совсем другой контекст (EF Core-конфигурации, Outbox, resilience и т.д.).
 
 На маленьком проекте разницы почти нет. 
 

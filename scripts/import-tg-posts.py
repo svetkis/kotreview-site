@@ -50,6 +50,29 @@ def slugify(text: str) -> str:
     return text[:60].strip("-")
 
 
+def sanitize_stars(text: str) -> str:
+    """Чистит артефакт TG-разметки: вложенный жирный даёт **** вместо **.
+
+    **Скилл или ****CLAUDE.md****?** → **Скилл или CLAUDE.md?**
+    В строках с **** снимаем ВСЕ звёзды, кроме **, открывающих строку,
+    и **, закрывающих её (это пара жирного). Строки без **** не трогаем.
+    """
+
+    def _fix_line(line: str) -> str:
+        if "****" not in line:
+            return line
+        stripped = line.strip()
+        lead = "**" if stripped.startswith("**") else ""
+        rest = stripped[len(lead):]
+        tail = "**" if rest.endswith("**") and len(rest) > 2 else ""
+        middle = rest[: len(rest) - len(tail)] if tail else rest
+        middle = middle.replace("*", "")
+        fixed = lead + middle + tail
+        return line.replace(stripped, fixed)
+
+    return "\n".join(_fix_line(l) for l in text.split("\n"))
+
+
 def extract_title(text: str) -> str:
     """Вытаскивает заголовок из текста: первая жирная строка или первые слова."""
     lines = text.splitlines()
@@ -58,10 +81,10 @@ def extract_title(text: str) -> str:
         # Жирный markdown с эмодзи/цифрами впереди
         m = re.match(r"^(?:\d+\s*[️⃣]\s*)?\*\*(.+?)\*\*$", line)
         if m:
-            return m.group(1).strip()
+            return re.sub(r"\*+", "", m.group(1)).strip()
         # Жирный markdown
         if line.startswith("**") and line.endswith("**"):
-            return line.strip("*").strip()
+            return re.sub(r"\*+", "", line).strip()
     # Первая непустая строка
     for line in lines:
         line = line.strip()
@@ -72,6 +95,7 @@ def extract_title(text: str) -> str:
 
 def clean_body(text: str, title: str) -> str:
     """Убирает первый заголовок из тела, если он совпадает с title."""
+    text = sanitize_stars(text)
     lines = text.splitlines()
     if not lines:
         return text
@@ -308,5 +332,24 @@ async def main():
     return 0
 
 
+def sanitize_existing_posts() -> int:
+    """Разовый проход по уже импортированным постам: чинит артефакт **** в title,
+    alt-картинки и теле. Для новых постов это делает sanitize_stars при импорте."""
+    fixed = 0
+    for p in sorted(POSTS_DIR.glob("*.md")):
+        src = p.read_text(encoding="utf-8")
+        if "****" not in src:
+            continue
+        out = sanitize_stars(src)
+        if out != src:
+            p.write_text(out, encoding="utf-8")
+            fixed += 1
+            print(f"  Починен: {p.name}")
+    return fixed
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--sanitize-existing":
+        print(f"Починено: {sanitize_existing_posts()}")
+        sys.exit(0)
     sys.exit(asyncio.run(main()))
