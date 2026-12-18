@@ -40,3 +40,7 @@ scripts/.vk-state.json
 scripts/sync-site-vk.log
 __pycache__/
 scripts/sync-site-vk.log.old
+
+# VK ID user token (photos/wall) — одноразовая авторизация
+scripts/.vk-user.json
+scripts/.vk-pkce.json

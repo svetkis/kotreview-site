@@ -18,6 +18,13 @@
   VK_COMMUNITY_TOKEN=...          — ключ доступа сообщества с правами «Стена» и «Документы»
   SITE_URL=https://kotreview.ru   (опционально)
 
+Картинки как ФОТО (видно в ленте): нужен пользовательский токен VK ID —
+  python scriptsk-authorize.py new --client-id ... --redirect ...
+  python scriptsk-authorize.py finish --url "адрес после редиректа"
+Токены лягут в scripts/.vk-user.json; скрипт обновит access_token сам через refresh_token.
+Без него фото грузятся как документ (ВК показывает файлом-плашкой), потому что
+photos.getWallUploadServer с ключом сообщества недоступен (VK error 27).
+
 Запуск:
   python scripts/post-to-vk.py --dry-run          # показать, что уйдёт в VK
   python scripts/post-to-vk.py                    # отправить до 3 новых постов
@@ -156,14 +163,92 @@ def build_comment(meta: dict) -> str:
     return f"Оригинал: {source}" if source else ""
 
 
-def upload_photo(token: str, group_id: int, image_path: Path, retries: int = 4) -> str:
-    """Загружает фото на стену группы как документ (docs API).
+USER_TOKEN_PATH = Path(__file__).resolve().parent / ".vk-user.json"
+VK_ID_TOKEN_URL = "https://id.vk.ru/oauth2/auth"
 
-    Прямая загрузка фото (photos.getWallUploadServer) недоступна ключом
-    сообщества (VK error 27), а вложения-ссылки VK не принимает вовсе —
-    поэтому фото едет документом. Upload-серверы VK периодически болеют
-    (504, no_file_no_tmp_dir), так что берём свежий URL на каждую попытку.
+
+def load_user_token() -> dict | None:
+    """Пользовательский токен VK ID (script vk-authorize.py). None, если не настроен."""
+    if not USER_TOKEN_PATH.exists():
+        return None
+    try:
+        return json.loads(USER_TOKEN_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def refresh_user_token(ut: dict) -> dict:
+    """Обновляет access_token по refresh_token; сохраняет новую пару в .vk-user.json."""
+    resp = requests.post(
+        VK_ID_TOKEN_URL,
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": ut.get("refresh_token", ""),
+            "client_id": ut.get("client_id", ""),
+            "device_id": ut.get("device_id", ""),
+            "state": "".join(__import__("secrets").choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(32)),
+        },
+        timeout=30,
+    )
+    data = resp.json() if resp.text.strip().startswith("{") else {}
+    if "access_token" not in data:
+        raise VkError("vk-id.refresh", 0, f"не удалось обновить user token: {data or resp.text[:120]}")
+    ut = {**ut, "access_token": data["access_token"], "refresh_token": data.get("refresh_token", ut.get("refresh_token")),
+          "scope": data.get("scope", ut.get("scope"))}
+    USER_TOKEN_PATH.write_text(json.dumps(ut, ensure_ascii=False, indent=2), encoding="utf-8")
+    return ut
+
+
+def ensure_user_token(ut: dict) -> dict:
+    """Перед постингом: пробуем access_token на лёгком вызове; если протух — refresh."""
+    def probe(tok):
+        # проверить живость токена: wall.get (доступен с user-токеном) — err 5 = невалидный токен
+        r = requests.post(VK_API + "users.get", data={"access_token": tok, "v": VK_API_VERSION}, timeout=30).json()
+        return "error" not in r
+
+    if ut.get("access_token") and probe(ut["access_token"]):
+        return ut
+    return refresh_user_token(ut)
+
+
+def upload_photo_user(user_token: str, group_id: int, image_path: Path, retries: int = 4) -> str:
+    """Заливает фото как ФОТО на стену группы через пользовательский токен (видно в ленте)."""
+    last_err = "unknown"
+    for attempt in range(retries):
+        try:
+            server = requests.post(VK_API + "photos.getWallUploadServer",
+                                   data={"access_token": user_token, "v": VK_API_VERSION, "group_id": group_id},
+                                   timeout=60).json()
+            if "error" in server:
+                raise VkError("photos.getWallUploadServer", server["error"].get("error_code"), server["error"].get("error_msg"))
+            with open(image_path, "rb") as f:
+                up = requests.post(server["response"]["upload_url"], files={"photo": (image_path.name, f)}, timeout=120)
+            up.raise_for_status()
+            data = up.json() if up.text.strip().startswith("{") else {}
+            saved = requests.post(VK_API + "photos.saveWallPhoto",
+                                  data={"access_token": user_token, "v": VK_API_VERSION, "group_id": group_id,
+                                        "server": data.get("server"), "photo": data.get("photo"), "hash": data.get("hash")},
+                                  timeout=60).json()
+            if "error" in saved:
+                raise VkError("photos.saveWallPhoto", saved["error"].get("error_code"), saved["error"].get("error_msg"))
+            item = (saved["response"] or [{}])[0]
+            return f"photo{item['owner_id']}_{item['id']}"
+        except (requests.RequestException, KeyError, IndexError, ValueError) as e:
+            last_err = str(e)
+        time.sleep(4)
+    raise VkError("photos.upload", 0, f"не удалось загрузить {image_path.name} за {retries} попыток: {last_err}")
+
+
+def upload_photo(token: str, group_id: int, image_path: Path, retries: int = 4, user_token: str | None = None) -> str:
+    """Загружает фото на стену группы.
+
+    Если есть пользовательский токен VK ID (scripts/.vk-user.json) — грузит настоящим фото
+    (photo<owner>_<id>, видно в ленте). Иначе — документом (doc…, ВК показывает файлом-плашкой),
+    потому что photos.getWallUploadServer с ключом сообщества недоступен (VK error 27).
     """
+    if user_token:
+        return upload_photo_user(user_token, group_id, image_path, retries)
+
     last_err = "unknown"
     for attempt in range(retries):
         try:
@@ -290,6 +375,19 @@ def main() -> int:
     sent = 0
     failed = 0
     upload_available = True  # станет False, если ключ сообщества не может заливать фото (VK error 27)
+
+    # Пользовательский токен VK ID (scripts/.vk-user.json): с ним фото уходят как photo<id> (видно в ленте).
+    # Нет — падаем на doc-чип через ключ сообщества. Обновляем через refresh_token, если протух.
+    user_tok = load_user_token()
+    user_token = None
+    if user_tok:
+        try:
+            user_tok = ensure_user_token(user_tok)
+            user_token = user_tok["access_token"]
+            print("  фото: пользовательский токен VK ID (будут видны в ленте)")
+        except (VkError, requests.RequestException) as e:
+            print(f"  ! user token не обновился ({e}) — фото пойдут документом (чипом)")
+
     for i, p in enumerate(queue):
         try:
             attachments = []
@@ -301,13 +399,21 @@ def main() -> int:
                     print(f"  ! Картинка не найдена, пропускаю: {local}")
                     continue
                 try:
-                    attachments.append(upload_photo(token, group_id, local))
+                    attachments.append(upload_photo(token, group_id, local, user_token=user_token))
                 except VkError as e:
                     if e.code == 15 or e.code == 27:
                         upload_available = False
                         attachments = []
                         print(f"  ! Загрузка фото недоступна ({e}) —")
                         print("    посты пойдут текстом. Проверь раздел «Документы» в группе и право в ключе.")
+                    elif user_token:
+                        # user-токен протух прямо сейчас — один refresh и повтор
+                        try:
+                            user_tok = refresh_user_token(user_tok)
+                            user_token = user_tok["access_token"]
+                            attachments.append(upload_photo(token, group_id, local, user_token=user_token))
+                        except (VkError, requests.RequestException) as e2:
+                            print(f"  ! user token не сработал ({e2}) — фото пропущено")
                     else:
                         raise
             # VK позволяет максимум 10 вложений на пост — лишние отрезаем
