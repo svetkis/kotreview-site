@@ -38,3 +38,4 @@ scripts/.vk-state.json
 
 # лог автосинка TG -> сайт -> VK
 scripts/sync-site-vk.log
+__pycache__/
