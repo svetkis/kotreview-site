@@ -398,24 +398,35 @@ def main() -> int:
                 if not local.exists():
                     print(f"  ! Картинка не найдена, пропускаю: {local}")
                     continue
-                try:
-                    attachments.append(upload_photo(token, group_id, local, user_token=user_token))
-                except VkError as e:
-                    if e.code == 15 or e.code == 27:
-                        upload_available = False
-                        attachments = []
-                        print(f"  ! Загрузка фото недоступна ({e}) —")
-                        print("    посты пойдут текстом. Проверь раздел «Документы» в группе и право в ключе.")
-                    elif user_token:
-                        # user-токен протух прямо сейчас — один refresh и повтор
-                        try:
-                            user_tok = refresh_user_token(user_tok)
-                            user_token = user_tok["access_token"]
-                            attachments.append(upload_photo(token, group_id, local, user_token=user_token))
-                        except (VkError, requests.RequestException) as e2:
-                            print(f"  ! user token не сработал ({e2}) — фото пропущено")
-                    else:
-                        raise
+                if user_token:
+                    try:
+                        attachments.append(upload_photo(token, group_id, local, user_token=user_token))
+                    except VkError as e:
+                        if e.code == 15:
+                            # user-токен есть, но права photos нет (VK ID не выдал расширенные доступы) —
+                            # откатываемся на doc-чип через ключ сообщества на всё оставшееся время
+                            print(f"  ! user-токен без права photos ({e}) — фото пойдут документом (чипом)")
+                            user_token = None
+                        else:
+                            # токен протух — один refresh и повтор
+                            try:
+                                user_tok = refresh_user_token(user_tok)
+                                user_token = user_tok["access_token"]
+                                attachments.append(upload_photo(token, group_id, local, user_token=user_token))
+                            except (VkError, requests.RequestException) as e2:
+                                print(f"  ! user token не сработал ({e2}) — откат на документ")
+                                user_token = None
+                if not user_token and upload_available:
+                    try:
+                        attachments.append(upload_photo(token, group_id, local))
+                    except VkError as e:
+                        if e.code == 15 or e.code == 27:
+                            upload_available = False
+                            attachments = []
+                            print(f"  ! Загрузка фото недоступна ({e}) —")
+                            print("    посты пойдут текстом. Проверь раздел «Документы» в группе и право в ключе.")
+                        else:
+                            raise
             # VK позволяет максимум 10 вложений на пост — лишние отрезаем
             if len(attachments) > 10:
                 attachments = attachments[:10]
