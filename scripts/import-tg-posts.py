@@ -291,8 +291,7 @@ async def main():
         # Текст берём из первого непустого сообщения
         body = "\n\n".join(m.text for m in grp if m.text).strip()
         if not body and not any(m.photo for m in grp):
-            print(f"  Пропуск id={msg_id}: пустое сообщение")
-            skipped += 1
+            skipped += 1  # пустое сообщение — тихо (тихий крон)
             continue
 
         title = extract_title(body) or f"Пост от {date_str}"
@@ -302,8 +301,7 @@ async def main():
         source = f"https://t.me/{CHANNEL}/{msg_id}"
 
         if source in existing_sources:
-            print(f"  Пропуск id={msg_id}: уже импортировано")
-            skipped += 1
+            skipped += 1  # уже импортировано — тихо, без строки на каждый пост (тихий крон)
             continue
 
         slug = make_unique_slug(date_str, title, msg_id, existing_slugs)

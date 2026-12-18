@@ -12,8 +12,8 @@ $pyVenv = 'D:\Repos\face-trader\.venv\Scripts\python.exe'
 $pySys  = 'C:\Users\Svetlana\AppData\Local\Programs\Python\Python312\python.exe'
 $git    = 'C:\Program Files\Git\cmd\git.exe'
 
-function Run($exe, [string[]]$args_) {
-  # Запуск exe и запись UTF-8 в лог (PS 5 читает поток в OEM-кодировке, поэтому пишем сами)
+function Invoke-Quiet($exe, [string[]]$args_) {
+  # Запуск exe, возврат UTF-8-текста вывода (PS 5 читал бы поток в OEM-кодировке — декодируем сами)
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $exe
   $psi.Arguments = ($args_ | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
@@ -27,24 +27,35 @@ function Run($exe, [string[]]$args_) {
   $out = $p.StandardOutput.ReadToEnd()
   $err = $p.StandardError.ReadToEnd()
   $p.WaitForExit()
-  $text = $out + $err
-  if ($text.Trim()) { [IO.File]::AppendAllText($log, $text, [Text.Encoding]::UTF8) }
+  return ($out + $err)
 }
 
-[IO.File]::AppendAllText($log, "===== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') =====`r`n", [Text.Encoding]::UTF8)
+# Пустой прогон (ничего нового) — одна строка в лог; подробный вывод — только когда что-то произошло.
+$detail = New-Object System.Text.StringBuilder
+$logThisRun = $false
+function Note([string]$text) {
+  if ($text.Trim()) { [void]$script:detail.Append($text); $script:logThisRun = $true }
+}
 
 # 1. Импорт новых постов из TG (Telethon-сессия, только чтение)
-Run $pyVenv @('scripts\import-tg-posts.py')
+$imp = Invoke-Quiet $pyVenv @('scripts\import-tg-posts.py')
+if ($imp -match 'создано [1-9]' -or $imp -match 'Traceback' -or $imp -match '! ') { Note $imp }
 
 # 2. Коммит и push, если появились новые посты или картинки
 $changed = & $git status --porcelain -- src/content/posts public/images/posts
 if ($changed) {
-  Run $git @('add', 'src/content/posts', 'public/images/posts')
-  Run $git @('commit', '-m', 'Auto-import from Telegram')
-  Run $git @('push', 'origin', 'main')
+  Note (Invoke-Quiet $git @('add', 'src/content/posts', 'public/images/posts'))
+  Note (Invoke-Quiet $git @('commit', '-m', 'Auto-import from Telegram'))
+  Note (Invoke-Quiet $git @('push', 'origin', 'main'))
 }
 
 # 3. Кросспост в VK (системный python: в venv нет requests)
-Run $pySys @('scripts\post-to-vk.py', '--limit', '10')
+$vk = Invoke-Quiet $pySys @('scripts\post-to-vk.py', '--limit', '10')
+if ($vk -match 'отправлено [1-9]' -or $vk -match 'Traceback' -or $vk -match '✗') { Note $vk }
 
-[IO.File]::AppendAllText($log, "===== done =====`r`n", [Text.Encoding]::UTF8)
+$now = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+if ($logThisRun) {
+  [IO.File]::AppendAllText($log, "===== $now =====`r`n$($detail.ToString())===== done =====`r`n", [Text.Encoding]::UTF8)
+} else {
+  [IO.File]::AppendAllText($log, "$now ok`r`n", [Text.Encoding]::UTF8)
+}
