@@ -71,21 +71,24 @@ def _extract(url: str) -> dict:
     parsed = urlparse(url)
     q = parse_qs(parsed.query)
     payload_raw = (q.get("payload") or [None])[0]
-    if not payload_raw:
-        # бывает, что payload приходит во фрагменте
-        q = parse_qs(parsed.fragment)
-        payload_raw = (q.get("payload") or [None])[0]
     if payload_raw:
         try:
             return json.loads(payload_raw)
         except json.JSONDecodeError:
             pass
-    # обычные query-параметры
+    # обычные query-параметры (VK ID: code_v2 отдаёт ?code=…&state=…&device_id=…)
     out = {}
     for k in ("code", "state", "device_id"):
         v = (q.get(k) or [None])[0]
         if v:
             out[k] = v
+    if not out:
+        # бывает, что payload приходит во фрагменте
+        qf = parse_qs(parsed.fragment)
+        for k in ("code", "state", "device_id"):
+            v = (qf.get(k) or [None])[0]
+            if v:
+                out[k] = v
     return out
 
 
