@@ -8,6 +8,8 @@
   - заливает картинки как документы на стену (docs API): прямая загрузка фото и
     вложения-ссылки ключом сообщества VK запрещены;
   - публикует wall.post от имени группы (from_group=1);
+  - ссылку «Оригинал» (t.me) шлёт первым комментарием wall.createComment, а не в теле:
+    ВК режет охват постам с внешними ссылками в теле, особенно на Телеграм;
   - помечает отправленные посты в scripts/.vk-state.json (повторно не отправляет).
 
 Настройка (scripts/.env, не коммитится):
@@ -129,6 +131,12 @@ def markdown_to_plain(text: str) -> str:
 
 
 def build_message(meta: dict, body: str, slug: str, site_url: str, with_site_link: bool = True) -> str:
+    """Текст поста для стены VK.
+
+    ВК режет охват постам с внешними ссылками в теле (особенно на Телеграм),
+    поэтому ссылка «Оригинал» уходит в первый комментарий (build_comment),
+    а не в тело. В теле остаётся только ссылка на сайт, если фото не приложили.
+    """
     title = meta.get("title", "")
     plain = markdown_to_plain(body)
     parts = []
@@ -136,16 +144,15 @@ def build_message(meta: dict, body: str, slug: str, site_url: str, with_site_lin
         parts.append(title)
     if plain and plain != title:
         parts.append(plain)
-    source = meta.get("source", "")
-    footer = []
     if with_site_link:
-        footer.append(f"—")
-        footer.append(f"Подробнее: {site_url}/posts/{slug}/")
-    if source:
-        footer.append(f"Оригинал: {source}" if footer else f"Оригинал: {source}")
-    if footer:
-        parts.append("\n".join(footer))
+        parts.append(f"—\nПодробнее: {site_url}/posts/{slug}/")
     return "\n\n".join(parts)
+
+
+def build_comment(meta: dict) -> str:
+    """Первый комментарий под постом: ссылка на оригинал в TG."""
+    source = meta.get("source", "")
+    return f"Оригинал: {source}" if source else ""
 
 
 def upload_photo(token: str, group_id: int, image_path: Path, retries: int = 4) -> str:
@@ -247,11 +254,14 @@ def main() -> int:
     if args.dry_run:
         for p in queue:
             msg = build_message(p["meta"], p["body"], p["slug"], site_url)
+            comment = build_comment(p["meta"])
             print("=" * 60)
             print(f"[DRY] {p['slug']} ({p['date']}), фото: {len(p['images'])}")
             print("-" * 60)
             print(msg)
             print(f"Длина текста: {len(msg)} симв.")
+            if comment:
+                print(f"[Комментарий 1]: {comment}")
         print("=" * 60)
         print(f"Итого к отправке: {len(queue)} (dry-run, ничего не отправлено)")
         return 0
@@ -333,7 +343,27 @@ def main() -> int:
                 else:
                     raise
             post_id = resp.get("post_id")
-            state[p["meta"]["source"]] = {"post_id": post_id, "posted_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            # Ссылка на оригинал — в первый комментарий (в теле внешние ссылки режут охват)
+            comment_text = build_comment(p["meta"])
+            comment_ok = False
+            if comment_text and post_id:
+                try:
+                    vk_call(
+                        token,
+                        "wall.createComment",
+                        owner_id=-group_id,
+                        post_id=post_id,
+                        from_group=1,
+                        message=comment_text,
+                    )
+                    comment_ok = True
+                except (VkError, requests.RequestException) as ce:
+                    print(f"  ! Комментарий не ушёл ({ce}) — ссылка на оригинал в карточке не попала")
+            state[p["meta"]["source"]] = {
+                "post_id": post_id,
+                "posted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "comment": comment_ok,
+            }
             save_state(state)
             print(f"  ✓ {p['slug']} -> https://vk.com/wall-{group_id}_{post_id}")
             sent += 1
