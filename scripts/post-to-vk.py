@@ -8,8 +8,9 @@
   - заливает картинки как документы на стену (docs API): прямая загрузка фото и
     вложения-ссылки ключом сообщества VK запрещены;
   - публикует wall.post от имени группы (from_group=1);
-  - ссылку «Оригинал» (t.me) шлёт первым комментарием wall.createComment, а не в теле:
-    ВК режет охват постам с внешними ссылками в теле, особенно на Телеграм;
+  - ссылок в теле нет: «Оригинал» (t.me) уходит первым комментарием wall.createComment
+    (ВК режет охват постам с внешними ссылками в теле, особенно на Телеграм);
+    ссылка на сайт в теле — только по явному флагу with_site_link=True;
   - помечает отправленные посты в scripts/.vk-state.json (повторно не отправляет).
 
 Настройка (scripts/.env, не коммитится):
@@ -130,12 +131,12 @@ def markdown_to_plain(text: str) -> str:
     return text.strip()
 
 
-def build_message(meta: dict, body: str, slug: str, site_url: str, with_site_link: bool = True) -> str:
+def build_message(meta: dict, body: str, slug: str, site_url: str, with_site_link: bool = False) -> str:
     """Текст поста для стены VK.
 
     ВК режет охват постам с внешними ссылками в теле (особенно на Телеграм),
-    поэтому ссылка «Оригинал» уходит в первый комментарий (build_comment),
-    а не в тело. В теле остаётся только ссылка на сайт, если фото не приложили.
+    поэтому никаких ссылок в теле нет: «Оригинал» уходит в первый комментарий
+    (build_comment). Ссылка на сайт в теле — по явному флагу, не по умолчанию.
     """
     title = meta.get("title", "")
     plain = markdown_to_plain(body)
@@ -290,7 +291,6 @@ def main() -> int:
     failed = 0
     upload_available = True  # станет False, если ключ сообщества не может заливать фото (VK error 27)
     for i, p in enumerate(queue):
-        post_url = f"{site_url}/posts/{p['slug']}/"
         try:
             attachments = []
             for img in p["images"]:
@@ -314,34 +314,17 @@ def main() -> int:
             if len(attachments) > 10:
                 attachments = attachments[:10]
                 print(f"  ! Больше 10 картинок — приложил первые 10, остальные — на сайте")
-            # Если фото не приложили — вкладываем ссылкой пост сайта: VK сделает карточку с og:image
-            msg = build_message(p["meta"], p["body"], p["slug"], site_url, with_site_link=not attachments)
-            final_attachments = ",".join(attachments) if attachments else post_url
-            try:
-                resp = vk_call(
-                    token,
-                    "wall.post",
-                    owner_id=-group_id,
-                    from_group=1,
-                    message=msg,
-                    attachments=final_attachments,
-                )
-            except VkError as e:
-                if e.code == 100 and "link_photo_sizing_rule" in str(e) and final_attachments == post_url:
-                    # VK не принял карточку ссылки (og-картинка не проходит по размерам) —
-                    # публикуем без вложения, ссылка на сайт остаётся текстом
-                    print("  ! VK не принял карточку ссылки — публикую ссылкой в тексте")
-                    msg = build_message(p["meta"], p["body"], p["slug"], site_url, with_site_link=True)
-                    resp = vk_call(
-                        token,
-                        "wall.post",
-                        owner_id=-group_id,
-                        from_group=1,
-                        message=msg,
-                        attachments=None,
-                    )
-                else:
-                    raise
+            # В теле ссылок нет (ни на сайт, ни на TG): только текст + приложенные фото.
+            msg = build_message(p["meta"], p["body"], p["slug"], site_url)
+            final_attachments = ",".join(attachments) if attachments else None
+            resp = vk_call(
+                token,
+                "wall.post",
+                owner_id=-group_id,
+                from_group=1,
+                message=msg,
+                attachments=final_attachments,
+            )
             post_id = resp.get("post_id")
             # Ссылка на оригинал — в первый комментарий (в теле внешние ссылки режут охват)
             comment_text = build_comment(p["meta"])
