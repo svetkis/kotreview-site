@@ -63,7 +63,7 @@ def cmd_new(args):
     print("1. Открой эту ссылку в браузере, войди и разреши права:\n")
     print(url)
     print("\n2. После редиректа скопируй ВЕСЬ адрес из адресной строки и выполни:")
-    print(f'   python scripts\vk-authorize.py finish --url "ВСТАВЬ_АДРЕС"')
+    print('   python scripts/vk-authorize.py finish --url "ВСТАВЬ_АДРЕС"')
 
 
 def _extract(url: str) -> dict:
