@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Continue'
 Set-Location 'D:\Repos\kotreview-site'
 
 $log = Join-Path $PSScriptRoot 'sync-site-vk.log'
-if ((Test-Path $log) -and (Get-Item $log).Length -gt 1MB) { Clear-Content $log }
+if ((Test-Path $log) -and (Get-Item $log).Length -gt 1MB) { Move-Item -Force $log ($log + '.old') }
 $env:PYTHONIOENCODING = "utf-8"
 $OutputEncoding = [Text.Encoding]::UTF8
 
