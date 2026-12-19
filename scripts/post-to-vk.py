@@ -9,7 +9,8 @@
     вложения-ссылки ключом сообщества VK запрещены;
   - публикует wall.post от имени группы (from_group=1);
   - ссылок в теле нет: «Оригинал» (t.me) уходит первым комментарием wall.createComment
-    (ВК режет охват постам с внешними ссылками в теле, особенно на Телеграм);
+    (не ушёл — добирается на следующем прогоне, до 3 раз;
+    ВК режет охват постам с внешними ссылками в теле, особенно на Телеграм);
     ссылка на сайт в теле — только по явному флагу with_site_link=True;
   - помечает отправленные посты в scripts/.vk-state.json (повторно не отправляет).
 
@@ -19,8 +20,10 @@
   SITE_URL=https://kotreview.ru   (опционально)
 
 Картинки как ФОТО (видно в ленте): нужен пользовательский токен VK ID —
-  python scriptsk-authorize.py new --client-id ... --redirect ...
-  python scriptsk-authorize.py finish --url "адрес после редиректа"
+  python scripts/vk-authorize.py new --client-id ... --redirect ...
+  python scripts/vk-authorize.py finish --url "адрес после редиректа"
+     В приложении VK ID нужно право photos; без него скрипт честно уходит
+     на документ-плашку.
 Токены лягут в scripts/.vk-user.json; скрипт обновит access_token сам через refresh_token.
 Без него фото грузятся как документ (ВК показывает файлом-плашкой), потому что
 photos.getWallUploadServer с ключом сообщества недоступен (VK error 27).
@@ -274,6 +277,33 @@ def upload_photo(token: str, group_id: int, image_path: Path, retries: int = 4, 
     raise VkError("docs.upload", 0, f"не удалось загрузить {image_path.name} за {retries} попыток: {last_err}")
 
 
+def has_photos_scope(ut: dict) -> bool:
+    """Есть ли у user-токена право photos (scope через пробел; пустой — считаем неизвестным и пробуем)."""
+    scope = str(ut.get("scope") or "").strip()
+    return not scope or "photos" in scope.split()
+
+
+def retry_comments(posts: list[dict], state: dict, token: str, group_id: int, max_tries: int = 3) -> None:
+    """Добирает «Оригинал» под постами, где комментарий не ушёл (state: comment False)."""
+    for p in posts:
+        entry = state.get(p["meta"]["source"])
+        if not entry or entry.get("comment") is not False:
+            continue
+        if entry.get("comment_tries", 0) >= max_tries:
+            continue
+        entry["comment_tries"] = entry.get("comment_tries", 0) + 1
+        text = build_comment(p["meta"])
+        try:
+            vk_call(token, "wall.createComment", owner_id=-group_id, post_id=entry["post_id"],
+                    from_group=1, message=text)
+            entry["comment"] = True
+            print(f"  ✓ комментарий «Оригинал» добавлен: {p['slug']}")
+        except (VkError, requests.RequestException) as ce:
+            print(f"  ! Комментарий «Оригинал» снова не ушёл ({p['slug']}, попытка {entry['comment_tries']}): {ce}")
+        time.sleep(PAUSE_BETWEEN_POSTS)
+    save_state(state)
+
+
 def load_state() -> dict:
     if STATE_PATH.exists():
         return json.loads(STATE_PATH.read_text(encoding="utf-8"))
@@ -384,13 +414,20 @@ def main() -> int:
         try:
             user_tok = ensure_user_token(user_tok)
             user_token = user_tok["access_token"]
-            print("  фото: пользовательский токен VK ID (будут видны в ленте)")
+            if has_photos_scope(user_tok):
+                print("  user-токен VK ID: право photos есть — пробуем грузить фото")
+            else:
+                # токен живой, но права photos нет (VK ID не выдал расширенные) — даже не пробуем
+                print("  ! user-токен без права photos — фото пойдут документом (плашки).")
+                print("    Чтобы были фото в ленте: выдай право photos в приложении VK ID и повтори vk-authorize.py")
+                user_token = None
         except (VkError, requests.RequestException) as e:
             print(f"  ! user token не обновился ({e}) — фото пойдут документом (чипом)")
 
     for i, p in enumerate(queue):
         try:
             attachments = []
+            photo_kind = None  # "photo" | "doc" — чем реально ушли вложения этого поста
             for img in p["images"]:
                 if not upload_available:
                     break
@@ -401,11 +438,12 @@ def main() -> int:
                 if user_token:
                     try:
                         attachments.append(upload_photo(token, group_id, local, user_token=user_token))
+                        photo_kind = "photo"
                     except VkError as e:
-                        if e.code == 15:
+                        if e.code in (7, 15):
                             # user-токен есть, но права photos нет (VK ID не выдал расширенные доступы) —
                             # откатываемся на doc-чип через ключ сообщества на всё оставшееся время
-                            print(f"  ! user-токен без права photos ({e}) — фото пойдут документом (чипом)")
+                            print(f"  ! user-токен без права photos ({e}) — фото пойдут документом (плашки)")
                             user_token = None
                         else:
                             # токен протух — один refresh и повтор
@@ -413,12 +451,14 @@ def main() -> int:
                                 user_tok = refresh_user_token(user_tok)
                                 user_token = user_tok["access_token"]
                                 attachments.append(upload_photo(token, group_id, local, user_token=user_token))
+                                photo_kind = "photo"
                             except (VkError, requests.RequestException) as e2:
                                 print(f"  ! user token не сработал ({e2}) — откат на документ")
                                 user_token = None
                 if not user_token and upload_available:
                     try:
                         attachments.append(upload_photo(token, group_id, local))
+                        photo_kind = "doc"
                     except VkError as e:
                         if e.code == 15 or e.code == 27:
                             upload_available = False
@@ -432,6 +472,9 @@ def main() -> int:
                 attachments = attachments[:10]
                 print(f"  ! Больше 10 картинок — приложил первые 10, остальные — на сайте")
             # В теле ссылок нет (ни на сайт, ни на TG): только текст + приложенные фото.
+            if attachments:
+                kind = "фото, видны в ленте" if photo_kind == "photo" else "документы (плашки)"
+                print(f"  вложения: {len(attachments)} {kind}")
             msg = build_message(p["meta"], p["body"], p["slug"], site_url)
             final_attachments = ",".join(attachments) if attachments else None
             resp = vk_call(
@@ -458,7 +501,7 @@ def main() -> int:
                     )
                     comment_ok = True
                 except (VkError, requests.RequestException) as ce:
-                    print(f"  ! Комментарий не ушёл ({ce}) — ссылка на оригинал в карточке не попала")
+                    print(f"  ! Комментарий не ушёл ({ce}) — «Оригинал» доберу на следующем прогоне")
             state[p["meta"]["source"]] = {
                 "post_id": post_id,
                 "posted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -475,6 +518,9 @@ def main() -> int:
                 return 1
         if i < len(queue) - 1:
             time.sleep(PAUSE_BETWEEN_POSTS)
+
+    # «Оригинал» под постами, где комментарий когда-то не ушёл
+    retry_comments(posts, state, token, group_id)
 
     print(f"\nГотово: отправлено {sent}, ошибок {failed}.")
     return 0 if failed == 0 else 1

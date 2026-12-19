@@ -24,10 +24,15 @@ function Invoke-Quiet($exe, [string[]]$args_) {
   $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
   $psi.WorkingDirectory = Split-Path $PSScriptRoot -Parent
   $p = [System.Diagnostics.Process]::Start($psi)
-  $out = $p.StandardOutput.ReadToEnd()
-  $err = $p.StandardError.ReadToEnd()
-  $p.WaitForExit()
-  return ($out + $err)
+  # Оба потока читаем асинхронно: синхронное чтение stdout → stderr вешает процесс, если stderr переполняет буфер.
+  # Таймаут 10 минут: зависший прогон убивается, чтобы задача не осталась висеть навсегда.
+  $outTask = $p.StandardOutput.ReadToEndAsync()
+  $errTask = $p.StandardError.ReadToEndAsync()
+  if (-not $p.WaitForExit(600000)) {
+    try { $p.Kill() } catch {}
+    return "[! таймаут 10 минут — процесс убит]`r`n" + $outTask.Result + $errTask.Result
+  }
+  return ($outTask.Result + $errTask.Result)
 }
 
 # Пустой прогон (ничего нового) — одна строка в лог; подробный вывод — только когда что-то произошло.
